@@ -1,0 +1,48 @@
+# Publica uma versao nova do jogo como Release (o Metropole.exe de cada jogador baixa sozinho ao abrir).
+# O Claude envia o .exe em partes (limite de 100 MB por arquivo do GitHub) no ramo "envio" e dispara este
+# fluxo; ele junta as partes, cria a Release com a tag da versao e apaga o ramo de envio.
+name: Publicar versao
+on:
+  workflow_dispatch:
+  push:
+    branches: [envio]
+    paths: [versao.txt]
+  schedule:
+    - cron: "*/30 * * * *"
+permissions:
+  contents: write
+concurrency: publicar
+jobs:
+  publicar:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Ha envio pendente?
+        id: chk
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if gh api repos/${{ github.repository }}/branches/envio >/dev/null 2>&1; then echo "ok=1" >> $GITHUB_OUTPUT; else echo "ok=0" >> $GITHUB_OUTPUT; fi
+      - uses: actions/checkout@v4
+        if: steps.chk.outputs.ok == '1'
+        with:
+          ref: envio
+      - name: Juntar e publicar
+        if: steps.chk.outputs.ok == '1'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -e
+          TAG=$(tr -d ' \r\n' < versao.txt)
+          cat $(ls partes/Metropole.exe.* | sort) > Metropole.exe
+          if [ -f sha256.txt ]; then echo "$(tr -d ' \r\n' < sha256.txt)  Metropole.exe" | sha256sum -c -; fi
+          tail -c 8 Metropole.exe | grep -q MTRPPACK
+          NOTAS="Versao $TAG. Basta abrir o Metropole.exe: ele se atualiza sozinho."
+          [ -f notas.txt ] && NOTAS=$(cat notas.txt)
+          if gh release view "$TAG" --repo ${{ github.repository }} >/dev/null 2>&1; then
+            gh release upload "$TAG" Metropole.exe --clobber --repo ${{ github.repository }}
+          else
+            gh release create "$TAG" Metropole.exe --title "Metrópole: Ascensão $TAG" --notes "$NOTAS" --latest --repo ${{ github.repository }}
+          fi
+          # guarda so as 5 versoes mais recentes
+          gh release list --repo ${{ github.repository }} --limit 100 --json tagName,createdAt --jq 'sort_by(.createdAt) | reverse | .[5:] | .[].tagName' | while read -r T; do gh release delete "$T" --yes --cleanup-tag --repo ${{ github.repository }}; done
+          gh api -X DELETE repos/${{ github.repository }}/git/refs/heads/envio
